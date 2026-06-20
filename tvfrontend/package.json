@@ -1,0 +1,31 @@
+{
+  "name": "anichin-webos",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host 0.0.0.0",
+    "package": "node scripts/package-webos.mjs",
+    "install-tv": "ares-install --device tv ./ipk/com.local.anichin_1.0.0_all.ipk",
+    "launch-tv": "ares-launch --device tv com.local.anichin",
+    "simulator": "npm run build && ares-launch -s 25 -sp .. dist"
+  },
+  "dependencies": {
+    "@vitejs/plugin-react": "^4.4.1",
+    "hls.js": "^1.6.5",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "vite": "^5.4.19"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.23",
+    "@types/react-dom": "^18.3.7",
+    "@webos-tools/cli": "^3.2.4",
+    "autoprefixer": "^10.4.21",
+    "postcss": "^8.5.6",
+    "tailwindcss": "^3.4.17",
+    "typescript": "^5.8.3"
+  }
+}

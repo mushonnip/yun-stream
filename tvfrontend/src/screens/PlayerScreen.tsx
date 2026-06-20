@@ -1,0 +1,608 @@
+import type Hls from 'hls.js'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { FocusableItem } from '../components/FocusableItem'
+import { LoadingSpinner } from '../components/LoadingSpinner'
+import { useApi } from '../hooks/useApi'
+import { useFocus } from '../hooks/useFocus'
+import { useRemote } from '../hooks/useRemote'
+import { api } from '../lib/api'
+import {
+  destroyPlayer,
+  findHighestQualityLevelIndex,
+  initPlayer,
+  isHlsUrl,
+  type HlsQualityLevel,
+} from '../lib/player'
+import type { AnimeDetail, Episode, StreamResponse, StreamSource } from '../types/api'
+
+interface PlayerScreenProps {
+  detail: AnimeDetail
+  episode: Episode
+  onBack: () => void
+}
+
+export function PlayerScreen({ detail, episode, onBack }: PlayerScreenProps) {
+  const videoRef = useRef<HTMLVideoElement | null>(null)
+  const hlsRef = useRef<Hls | null>(null)
+  const hideTimer = useRef<number | null>(null)
+  const seekFeedbackTimer = useRef<number | null>(null)
+  const seekFeedbackRef = useRef<SeekFeedback | null>(null)
+  const [activeSourceIndex, setActiveSourceIndex] = useState(0)
+  const [qualityLevels, setQualityLevels] = useState<HlsQualityLevel[]>([])
+  const [qualitySelection, setQualitySelection] = useState<QualitySelection>('highest')
+  const [sourcePickerOpen, setSourcePickerOpen] = useState(false)
+  const [controlsVisible, setControlsVisible] = useState(true)
+  const [seekFeedback, setSeekFeedback] = useState<SeekFeedback | null>(null)
+  const [playerError, setPlayerError] = useState<string | null>(null)
+  const [playing, setPlaying] = useState(false)
+  const [time, setTime] = useState({ current: 0, duration: 0 })
+  const { focusedId, setFocusedId, moveFocus, activateFocused } = useFocus('player-toggle')
+  const stream = useApi(() => api.stream(episode.id), [episode.id])
+
+  const playableSources = useMemo(() => getPlayableSources(stream.data), [stream.data])
+  const activeSource = playableSources[activeSourceIndex] ?? playableSources[0] ?? null
+  const sortedQualityLevels = useMemo(
+    () => [...qualityLevels].sort(compareQualityLevelsDescending),
+    [qualityLevels],
+  )
+  const activeQualityLabel = formatActiveQualityLabel(activeSource, qualitySelection, qualityLevels)
+  const showQualityPicker = activeSource?.type === 'hls' && qualityLevels.length > 1
+
+  const clearHideTimer = () => {
+    if (hideTimer.current) window.clearTimeout(hideTimer.current)
+    hideTimer.current = null
+  }
+
+  const showControls = () => {
+    setControlsVisible(true)
+    clearHideTimer()
+
+    if (!sourcePickerOpen) {
+      hideTimer.current = window.setTimeout(() => setControlsVisible(false), 3000)
+    }
+  }
+
+  const openSourcePicker = () => {
+    if (!playableSources.length) return
+
+    setControlsVisible(true)
+    clearHideTimer()
+    setSourcePickerOpen(true)
+    setFocusedId(`player-source-${activeSourceIndex}`)
+  }
+
+  const closeSourcePicker = () => {
+    setSourcePickerOpen(false)
+    setControlsVisible(true)
+    clearHideTimer()
+    hideTimer.current = window.setTimeout(() => setControlsVisible(false), 3000)
+    setFocusedId('player-source-menu')
+  }
+
+  const togglePlay = () => {
+    const video = videoRef.current
+    if (!video) return
+    showControls()
+
+    if (video.paused) {
+      void video.play()
+    } else {
+      video.pause()
+    }
+  }
+
+  const seekBy = (seconds: number) => {
+    const video = videoRef.current
+    if (!video) return
+    showControls()
+
+    const maxTime = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : Number.POSITIVE_INFINITY
+    const nextTime = Math.min(Math.max(0, video.currentTime + seconds), maxTime)
+    video.currentTime = nextTime
+
+    const previous = seekFeedbackRef.current
+    const canAccumulate = previous && Math.sign(previous.seconds) === Math.sign(seconds)
+    const feedback = {
+      seconds: canAccumulate ? previous.seconds + seconds : seconds,
+      targetTime: nextTime,
+    }
+
+    seekFeedbackRef.current = feedback
+    setSeekFeedback(feedback)
+
+    if (seekFeedbackTimer.current) window.clearTimeout(seekFeedbackTimer.current)
+    seekFeedbackTimer.current = window.setTimeout(() => {
+      seekFeedbackRef.current = null
+      setSeekFeedback(null)
+    }, 900)
+  }
+
+  const selectSource = (index: number) => {
+    if (index === activeSourceIndex) return
+
+    setPlayerError(null)
+    setQualityLevels([])
+    setQualitySelection('highest')
+    setActiveSourceIndex(index)
+    setFocusedId(`player-source-${index}`)
+    setControlsVisible(true)
+    clearHideTimer()
+  }
+
+  const selectQuality = (selection: Exclude<QualitySelection, 'highest'>) => {
+    const hls = hlsRef.current
+
+    setQualitySelection(selection)
+    if (hls) {
+      hls.currentLevel = selection === 'auto' ? -1 : selection
+    }
+
+    setControlsVisible(true)
+    clearHideTimer()
+  }
+
+  useRemote({
+    UP: () => {
+      showControls()
+      moveFocus('UP')
+    },
+    DOWN: () => {
+      showControls()
+      moveFocus('DOWN')
+    },
+    LEFT: () => {
+      if (sourcePickerOpen) {
+        showControls()
+        moveFocus('LEFT')
+        return
+      }
+
+      seekBy(-10)
+    },
+    RIGHT: () => {
+      if (sourcePickerOpen) {
+        showControls()
+        moveFocus('RIGHT')
+        return
+      }
+
+      seekBy(10)
+    },
+    ENTER: () => {
+      showControls()
+      if (controlsVisible || sourcePickerOpen) activateFocused()
+    },
+    PLAY: () => {
+      showControls()
+      void videoRef.current?.play()
+    },
+    PAUSE: () => {
+      showControls()
+      videoRef.current?.pause()
+    },
+    STOP: onBack,
+    BACK: () => {
+      if (sourcePickerOpen) {
+        closeSourcePicker()
+        return
+      }
+
+      onBack()
+    },
+    RW: () => seekBy(-10),
+    FF: () => seekBy(10),
+    GREEN: () => {
+      if (sourcePickerOpen) {
+        closeSourcePicker()
+        return
+      }
+
+      openSourcePicker()
+    },
+  })
+
+  useEffect(() => {
+    setActiveSourceIndex(0)
+    setQualityLevels([])
+    setQualitySelection('highest')
+    setSourcePickerOpen(false)
+  }, [episode.id])
+
+  useEffect(() => {
+    if (activeSourceIndex < playableSources.length) return
+    setActiveSourceIndex(0)
+  }, [activeSourceIndex, playableSources.length])
+
+  useEffect(() => {
+    const video = videoRef.current
+    if (!video || !activeSource) return
+
+    let disposed = false
+
+    setPlayerError(null)
+    setQualityLevels([])
+    setQualitySelection('highest')
+    hlsRef.current = initPlayer(video, activeSource.streamUrl, {
+      onError: (message) => {
+        if (!disposed) setPlayerError(message)
+      },
+      onQualityLevels: (levels) => {
+        if (disposed) return
+
+        setQualityLevels(levels)
+        setQualitySelection((current) => {
+          if (current !== 'highest') return current
+          return findHighestQualityLevelIndex(levels) ?? 'highest'
+        })
+      },
+    })
+    void video.play().catch(() => {
+      setControlsVisible(true)
+    })
+
+    return () => {
+      disposed = true
+      if (video) destroyPlayer(hlsRef.current, video)
+      hlsRef.current = null
+    }
+  }, [activeSource])
+
+  useEffect(() => {
+    const video = videoRef.current
+    if (!video) return
+
+    const updateTime = () => setTime({ current: video.currentTime, duration: video.duration || 0 })
+    const updatePlaying = () => setPlaying(!video.paused)
+
+    video.addEventListener('timeupdate', updateTime)
+    video.addEventListener('durationchange', updateTime)
+    video.addEventListener('play', updatePlaying)
+    video.addEventListener('pause', updatePlaying)
+
+    return () => {
+      video.removeEventListener('timeupdate', updateTime)
+      video.removeEventListener('durationchange', updateTime)
+      video.removeEventListener('play', updatePlaying)
+      video.removeEventListener('pause', updatePlaying)
+    }
+  }, [])
+
+  useEffect(() => {
+    showControls()
+    return () => {
+      if (hideTimer.current) window.clearTimeout(hideTimer.current)
+      if (seekFeedbackTimer.current) window.clearTimeout(seekFeedbackTimer.current)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!sourcePickerOpen) return
+
+    setControlsVisible(true)
+    clearHideTimer()
+  }, [sourcePickerOpen])
+
+  const progress = time.duration > 0 ? (time.current / time.duration) * 100 : 0
+
+  return (
+    <main className="relative h-screen w-screen overflow-hidden bg-black text-white">
+      <video ref={videoRef} className="h-full w-full bg-black object-contain" playsInline />
+
+      {stream.loading ? (
+        <div className="absolute inset-0 bg-black">
+          <LoadingSpinner label="Memuat stream" />
+        </div>
+      ) : null}
+
+      {(stream.error || playerError || (!stream.loading && stream.data && !activeSource)) ? (
+        <div className="absolute inset-0 flex items-center justify-center bg-black/90 p-12">
+          <div className="max-w-3xl rounded-md border border-red-400/60 bg-red-950/60 p-8">
+            <h1 className="text-4xl font-black">Stream gagal</h1>
+            <p className="mt-4 text-2xl text-red-100">
+              {stream.error ?? playerError ?? 'Tidak ada source HLS atau MP4.'}
+            </p>
+            <div className="mt-8 flex gap-4">
+              <FocusableItem
+                focusId="player-retry"
+                focusedId={focusedId}
+                onFocus={setFocusedId}
+                onEnter={() => void stream.retry()}
+                className="rounded bg-white px-6 py-3 text-xl font-black text-black outline-none transition-transform"
+              >
+                Retry
+              </FocusableItem>
+              <FocusableItem
+                focusId="player-back"
+                focusedId={focusedId}
+                onFocus={setFocusedId}
+                onEnter={onBack}
+                className="rounded bg-white/10 px-6 py-3 text-xl font-black text-white outline-none transition-transform"
+              >
+                Back
+              </FocusableItem>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {seekFeedback ? (
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+          <div className="min-w-[320px] rounded-md border border-white/15 bg-black/75 px-10 py-8 text-center shadow-2xl">
+            <p className="text-2xl font-black uppercase tracking-[0.25em] text-cyan">
+              {seekFeedback.seconds > 0 ? 'Maju' : 'Mundur'}
+            </p>
+            <p className="mt-2 text-7xl font-black text-white">
+              {seekFeedback.seconds > 0 ? '+' : '-'}
+              {Math.abs(seekFeedback.seconds)}s
+            </p>
+            <p className="mt-3 text-2xl font-bold text-gray-300">{formatTime(seekFeedback.targetTime)}</p>
+          </div>
+        </div>
+      ) : null}
+
+      {sourcePickerOpen && playableSources.length ? (
+        <div className="absolute inset-0 bg-black/50 px-12 py-10">
+          <div className="absolute bottom-44 right-12 w-[calc(100vw-6rem)] max-w-[920px] rounded-md border border-white/15 bg-[#11111c]/95 p-6 shadow-2xl">
+            <div className="grid gap-6 md:grid-cols-[1.25fr_0.9fr]">
+              <section>
+                <h2 className="mb-4 text-2xl font-black text-white">Source</h2>
+                <div className="grid max-h-[42vh] gap-3 overflow-y-auto pr-2">
+                  {playableSources.map((source, index) => {
+                    const active = index === activeSourceIndex
+
+                    return (
+                      <FocusableItem
+                        key={source.streamUrl}
+                        focusId={`player-source-${index}`}
+                        focusedId={focusedId}
+                        onFocus={setFocusedId}
+                        onEnter={() => selectSource(index)}
+                        className={sourceButtonClass(active)}
+                      >
+                        <span className="block truncate text-left text-xl font-black">{source.label}</span>
+                        <span
+                          className={`mt-1 block truncate text-left text-base ${
+                            active ? 'text-black/70' : 'text-gray-300'
+                          }`}
+                        >
+                          {source.detailLabel}
+                        </span>
+                      </FocusableItem>
+                    )
+                  })}
+                </div>
+              </section>
+
+              <section>
+                <h2 className="mb-4 text-2xl font-black text-white">Quality</h2>
+                {showQualityPicker ? (
+                  <div className="grid gap-3">
+                    <FocusableItem
+                      focusId="player-quality-auto"
+                      focusedId={focusedId}
+                      onFocus={setFocusedId}
+                      onEnter={() => selectQuality('auto')}
+                      className={qualityButtonClass(qualitySelection === 'auto')}
+                    >
+                      Auto
+                    </FocusableItem>
+                    {sortedQualityLevels.map((level) => (
+                      <FocusableItem
+                        key={level.index}
+                        focusId={`player-quality-${level.index}`}
+                        focusedId={focusedId}
+                        onFocus={setFocusedId}
+                        onEnter={() => selectQuality(level.index)}
+                        className={qualityButtonClass(isQualitySelected(qualitySelection, level, qualityLevels))}
+                      >
+                        {level.label}
+                      </FocusableItem>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="rounded-md border border-white/10 bg-white/5 px-5 py-4 text-xl font-bold text-gray-300">
+                    {activeSource?.type === 'hls' ? activeQualityLabel : 'MP4'}
+                  </div>
+                )}
+              </section>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      <div
+        className={`absolute inset-x-0 bottom-0 bg-gradient-to-t from-black via-black/80 to-transparent px-12 pb-10 pt-28 transition-opacity duration-200 ${
+          controlsVisible ? 'opacity-100' : 'pointer-events-none opacity-0'
+        }`}
+      >
+        <p className="mb-3 text-xl font-bold text-cyan">{detail.title}</p>
+        <h1 className="mb-8 max-w-[1500px] truncate text-4xl font-black">
+          Episode {episode.number} - {episode.title}
+        </h1>
+        <div className="mb-6 h-4 overflow-hidden rounded-full bg-white/20">
+          <div className="h-full rounded-full bg-purple-500" style={{ width: `${progress}%` }} />
+        </div>
+        <div className="flex items-end justify-between gap-8">
+          <div className="grid grid-cols-[auto_auto] items-center gap-x-5 gap-y-3">
+            <FocusableItem
+              focusId="player-toggle"
+              focusedId={focusedId}
+              onFocus={setFocusedId}
+              onEnter={togglePlay}
+              className="min-w-[180px] rounded bg-white px-7 py-4 text-2xl font-black text-black outline-none transition-transform"
+            >
+              {playing ? 'Pause' : 'Play'}
+            </FocusableItem>
+            <p className="row-span-2 text-2xl font-bold text-gray-200">
+              {formatTime(time.current)} / {formatTime(time.duration)}
+            </p>
+            <FocusableItem
+              focusId="player-source-menu"
+              focusedId={focusedId}
+              onFocus={setFocusedId}
+              onEnter={sourcePickerOpen ? closeSourcePicker : openSourcePicker}
+              disabled={!playableSources.length}
+              className="min-w-[180px] rounded bg-white/10 px-7 py-4 text-2xl font-black text-white outline-none transition-transform"
+            >
+              Source
+            </FocusableItem>
+          </div>
+          <p className="max-w-[48%] truncate text-right text-xl font-bold text-gray-300">
+            {activeSource ? `${formatSourceSummary(activeSource)} - ${activeQualityLabel}` : 'Direct source'}
+          </p>
+        </div>
+      </div>
+    </main>
+  )
+}
+
+interface SeekFeedback {
+  seconds: number
+  targetTime: number
+}
+
+type PlayableType = 'hls' | 'mp4'
+type QualitySelection = 'highest' | 'auto' | number
+
+interface PlayableSource {
+  streamUrl: string
+  type: PlayableType
+  label: string
+  detailLabel: string
+}
+
+function getPlayableSources(data: StreamResponse | null): PlayableSource[] {
+  if (!data) return []
+
+  const sources: PlayableSource[] = []
+  const seenUrls = new Set<string>()
+
+  addPlayableSource(sources, seenUrls, {
+    streamUrl: data.streamUrl,
+    type: getPlayableType(data.type, data.streamUrl, true),
+    name: 'Utama',
+    quality: data.type.toUpperCase(),
+  })
+
+  data.sources?.forEach((source) => {
+    addPlayableSource(sources, seenUrls, {
+      streamUrl: source.streamUrl,
+      type: getPlayableType(source.type, source.streamUrl, false),
+      name: source.name,
+      quality: source.quality,
+    })
+  })
+
+  return sources
+}
+
+function addPlayableSource(
+  sources: PlayableSource[],
+  seenUrls: Set<string>,
+  source: {
+    streamUrl?: string
+    type: PlayableType | null
+    name?: string
+    quality?: string
+  },
+) {
+  const streamUrl = source.streamUrl?.trim()
+  if (!streamUrl || !source.type || seenUrls.has(streamUrl)) return
+
+  seenUrls.add(streamUrl)
+  const label = source.name?.trim() || `Source ${sources.length + 1}`
+  const detailLabel = [source.quality?.trim(), source.type.toUpperCase()].filter(Boolean).join(' - ')
+
+  sources.push({
+    streamUrl,
+    type: source.type,
+    label,
+    detailLabel: detailLabel || source.type.toUpperCase(),
+  })
+}
+
+function getPlayableType(
+  type: StreamResponse['type'] | StreamSource['type'],
+  streamUrl: string,
+  allowUrlProbe: boolean,
+): PlayableType | null {
+  if (type === 'hls' || type === 'mp4') return type
+  if (!allowUrlProbe) return null
+  if (isHlsUrl(streamUrl)) return 'hls'
+  if (/\.mp4(?:[?#]|$)/i.test(streamUrl)) return 'mp4'
+  return null
+}
+
+function compareQualityLevelsDescending(a: HlsQualityLevel, b: HlsQualityLevel) {
+  const height = (b.height ?? 0) - (a.height ?? 0)
+  if (height !== 0) return height
+
+  const pixels = (b.width ?? 0) * (b.height ?? 0) - (a.width ?? 0) * (a.height ?? 0)
+  if (pixels !== 0) return pixels
+
+  const bitrate = (b.bitrate ?? 0) - (a.bitrate ?? 0)
+  if (bitrate !== 0) return bitrate
+
+  return b.index - a.index
+}
+
+function formatActiveQualityLabel(
+  activeSource: PlayableSource | null,
+  selection: QualitySelection,
+  levels: HlsQualityLevel[],
+): string {
+  if (!activeSource) return 'Unknown'
+  if (activeSource.type === 'mp4') return 'MP4'
+  if (selection === 'auto') return 'Auto'
+
+  const selectedLevel =
+    typeof selection === 'number'
+      ? levels.find((level) => level.index === selection)
+      : levels.find((level) => level.index === findHighestQualityLevelIndex(levels))
+
+  if (selectedLevel) return selection === 'highest' ? `Highest ${selectedLevel.label}` : selectedLevel.label
+  return selection === 'highest' ? 'Highest' : 'HLS'
+}
+
+function formatSourceSummary(source: PlayableSource): string {
+  return [source.label, source.detailLabel].filter(Boolean).join(' - ')
+}
+
+function isQualitySelected(
+  selection: QualitySelection,
+  level: HlsQualityLevel,
+  levels: HlsQualityLevel[],
+): boolean {
+  if (selection === 'auto') return false
+  if (typeof selection === 'number') return selection === level.index
+  return findHighestQualityLevelIndex(levels) === level.index
+}
+
+function sourceButtonClass(active: boolean): string {
+  return [
+    'min-h-[74px] rounded-md px-5 py-4 outline-none transition-transform',
+    active ? 'bg-white text-black' : 'bg-white/10 text-white',
+  ].join(' ')
+}
+
+function qualityButtonClass(active: boolean): string {
+  return [
+    'min-h-[58px] rounded-md px-5 py-3 text-left text-xl font-black outline-none transition-transform',
+    active ? 'bg-white text-black' : 'bg-white/10 text-white',
+  ].join(' ')
+}
+
+function formatTime(value: number) {
+  if (!Number.isFinite(value) || value <= 0) return '00:00'
+
+  const total = Math.floor(value)
+  const hours = Math.floor(total / 3600)
+  const minutes = Math.floor((total % 3600) / 60)
+  const seconds = total % 60
+
+  if (hours > 0) {
+    return `${hours}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
+  }
+
+  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
+}

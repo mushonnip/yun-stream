@@ -1,0 +1,14 @@
+{
+  "id": "com.local.anichin",
+  "version": "1.0.0",
+  "vendor": "local",
+  "type": "web",
+  "main": "index.html",
+  "title": "Anichin",
+  "icon": "icon.png",
+  "largeIcon": "icon.png",
+  "iconColor": "#1a1a2e",
+  "splashBackground": "splash.png",
+  "disableBackHistoryAPI": false,
+  "resolution": "1920x1080"
+}
