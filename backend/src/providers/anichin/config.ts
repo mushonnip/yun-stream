@@ -13,7 +13,7 @@ function envFlag(name: string, fallback: boolean): boolean {
 export const anichinConfig: ProviderConfig = {
   id: 'anichin',
   name: 'Anichin',
-  baseUrl: env('ANICHIN_BASE_URL') ?? 'https://anichin.top',
+  baseUrl: env('ANICHIN_BASE_URL') ?? 'https://anichin.moe',
   language: 'id',
   enabled: envFlag('ANICHIN_ENABLED', true),
   ttl: {

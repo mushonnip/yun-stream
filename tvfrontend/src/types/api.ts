@@ -46,7 +46,9 @@ export interface StreamResponse {
 
 export interface CatalogResult {
   page: number
-  totalPages: number
+  totalPages?: number
+  hasPreviousPage: boolean
+  hasNextPage: boolean
   items: AnimeItem[]
 }
 

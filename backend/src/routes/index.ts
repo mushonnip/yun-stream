@@ -8,9 +8,9 @@ import { mountSearchRoutes } from './search'
 import { mountStreamRoutes } from './stream'
 
 export function mountRoutes(app: AnyElysia, registry: ProviderRegistry): void {
-  app.onRequest(({ request, path }) => {
-    console.debug(`[routes] ${request.method} ${path}`)
-  })
+  // app.onRequest(({ request, path }) => {
+  //   console.debug(`[routes] ${request.method} ${path}`)
+  // })
 
   mountMetaRoutes(app, registry)
   mountCatalogRoutes(app, registry)

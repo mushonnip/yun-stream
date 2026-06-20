@@ -6,7 +6,7 @@ Modular Bun/Elysia backend for streaming provider scraping. The API acts as a pr
 
 Providers implement the shared `IProvider` contract in `src/core/provider.interface.ts`. Core route handlers only talk to that interface, so each streaming site can keep its selectors, URL patterns, and stream resolution logic isolated in `src/providers/{provider}`.
 
-The default provider is Anichin (`anichin.top`). It implements:
+The default provider is Anichin (`anichin.moe`). It implements:
 
 - catalog listing
 - anime detail and episode parsing
@@ -98,7 +98,7 @@ Results are printed as formatted JSON.
 
 ```env
 PORT=3000
-ANICHIN_BASE_URL=https://anichin.top
+ANICHIN_BASE_URL=https://anichin.moe
 # ANICHIN_ENABLED=true
 ```
 
