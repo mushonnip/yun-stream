@@ -11,7 +11,7 @@ import { fetchHtml } from '../../core/fetcher'
 const ITEM_SELECTORS = ['.latest-updates article', '.animepost', '.animeseries', 'article']
 const TITLE_SELECTORS = ['h2', '.title', 'a[title]', 'h3', '.tt']
 const POSTER_SELECTORS = ['img[src]', 'img[data-src]', 'img[data-lazy-src]']
-const PAGE_SELECTORS = ['.pagination .page-numbers', '.pagination a', '.page-numbers']
+const PAGINATION_LINK_SELECTORS = ['.pagination a[href]', '.page-numbers[href]', 'a[href]']
 
 export async function getAnichinCatalog(
   config: ProviderConfig,
@@ -20,10 +20,13 @@ export async function getAnichinCatalog(
 ): Promise<CatalogResult> {
   const url = buildCatalogUrl(config.baseUrl, page, genre)
   const $ = await fetchHtml(url)
+  const pageNavigation = parsePageNavigation($, page)
 
   return {
     page,
-    totalPages: parseTotalPages($),
+    totalPages: pageNavigation.totalPages,
+    hasPreviousPage: pageNavigation.hasPreviousPage,
+    hasNextPage: pageNavigation.hasNextPage,
     items: parseAnimeItems($, config, { latestOnly: !genre }),
   }
 }
@@ -72,16 +75,13 @@ export function parseAnimeItems(
 
 export function buildCatalogUrl(baseUrl: string, page: number, genre?: string): string {
   const normalizedPage = Math.max(1, Math.floor(page))
+  const pagePath = normalizedPage > 1 ? `page/${normalizedPage}/` : ''
 
   if (genre) {
-    const url = new URL(`/genre/${cleanPathSegment(genre)}/`, baseUrl)
-    url.searchParams.set('page', String(normalizedPage))
-    return url.toString()
+    return new URL(`/genre/${cleanPathSegment(genre)}/${pagePath}`, baseUrl).toString()
   }
 
-  const url = new URL('/', baseUrl)
-  url.searchParams.set('page', String(normalizedPage))
-  return url.toString()
+  return new URL(`/${pagePath}`, baseUrl).toString()
 }
 
 export function extractSlug(href: string, baseUrl: string): string {
@@ -138,18 +138,52 @@ function parseLatestEpisode(text: string): string | undefined {
   return match?.[1] ? `Episode ${match[1]}` : undefined
 }
 
-function parseTotalPages($: CheerioAPI): number {
-  let totalPages = 1
+function parsePageNavigation($: CheerioAPI, currentPage: number) {
+  let totalPages = currentPage
+  let hasPreviousPage = false
+  let hasNextPage = false
 
-  for (const selector of PAGE_SELECTORS) {
+  for (const selector of PAGINATION_LINK_SELECTORS) {
     $(selector).each((_, element) => {
+      const href = $(element).attr('href') ?? ''
       const text = normalizeText($(element).text())
-      const page = Number.parseInt(text, 10)
-      if (Number.isFinite(page) && page > totalPages) totalPages = page
+      const rel = normalizeText($(element).attr('rel') ?? '')
+      const ariaLabel = normalizeText($(element).attr('aria-label') ?? '')
+      const title = normalizeText($(element).attr('title') ?? '')
+      const label = `${text} ${rel} ${ariaLabel} ${title}`
+      const page = parsePageNumberFromHref(href)
+
+      if (page !== null && page > totalPages) totalPages = page
+
+      if (
+        (page !== null && page < currentPage) ||
+        (/sebelumnya|previous|prev|newer|«|‹|←/i.test(label) && currentPage > 1)
+      ) {
+        hasPreviousPage = true
+      }
+
+      if (
+        (page !== null && page > currentPage) ||
+        /selanjutnya|next|lanjut|older|more|»|›|→/i.test(label)
+      ) {
+        hasNextPage = true
+      }
     })
   }
 
-  return totalPages
+  return {
+    totalPages: Math.max(1, totalPages),
+    hasPreviousPage,
+    hasNextPage,
+  }
+}
+
+function parsePageNumberFromHref(href: string): number | null {
+  const match = href.match(/(?:^|\/)page\/([0-9]+)\/?$/i)
+  if (!match?.[1]) return null
+
+  const page = Number.parseInt(match[1], 10)
+  return Number.isFinite(page) && page > 0 ? page : null
 }
 
 function cleanPathSegment(value: string): string {
