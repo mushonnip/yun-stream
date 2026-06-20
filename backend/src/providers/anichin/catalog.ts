@@ -1,4 +1,5 @@
 import type { CheerioAPI } from 'cheerio'
+import type { Element } from 'domhandler'
 import type {
   AnimeItem,
   AnimeStatus,
@@ -23,24 +24,35 @@ export async function getAnichinCatalog(
   return {
     page,
     totalPages: parseTotalPages($),
-    items: parseAnimeItems($, config),
+    items: parseAnimeItems($, config, { latestOnly: !genre }),
   }
 }
 
-export function parseAnimeItems($: CheerioAPI, config: ProviderConfig): AnimeItem[] {
-  const selector = ITEM_SELECTORS.find((candidate) => $(candidate).length > 0)
-  if (!selector) return []
+export function parseAnimeItems(
+  $: CheerioAPI,
+  config: ProviderConfig,
+  options?: { latestOnly?: boolean },
+): AnimeItem[] {
+  const cards = options?.latestOnly ? findLatestReleaseCards($) : []
+  const elements =
+    cards.length > 0
+      ? cards
+      : (() => {
+          const selector = ITEM_SELECTORS.find((candidate) => $(candidate).length > 0)
+          return selector ? $(selector).toArray() : []
+        })()
 
+  if (elements.length === 0) return []
   const items: AnimeItem[] = []
 
-  $(selector).each((_, element) => {
+  for (const element of elements) {
     const card = $(element)
     const link = card.find('a[href]').first()
     const href = link.attr('href')
     const slug = href ? extractSlug(href, config.baseUrl) : ''
     const title = getTitle($, card)
 
-    if (!slug || !title) return
+    if (!slug || !title) continue
 
     const fullText = normalizeText(card.text())
     const latestEpisode = parseLatestEpisode(fullText)
@@ -53,7 +65,7 @@ export function parseAnimeItems($: CheerioAPI, config: ProviderConfig): AnimeIte
       latestEpisode,
       provider: config.id,
     })
-  })
+  }
 
   return dedupeBySlug(items)
 }
@@ -142,6 +154,44 @@ function parseTotalPages($: CheerioAPI): number {
 
 function cleanPathSegment(value: string): string {
   return value.trim().replace(/^\/+|\/+$/g, '')
+}
+
+function findLatestReleaseCards($: CheerioAPI) {
+  const allElements = $('body').find('*').toArray()
+  const headingIndex = allElements.findIndex((element) => {
+    const tagName = element.tagName?.toLowerCase()
+    if (!tagName || !/^h[1-6]$/.test(tagName)) return false
+    return /rilisan terbaru/i.test(normalizeText($(element).text()))
+  })
+
+  if (headingIndex < 0) return []
+
+  const cards: Element[] = []
+  const seen = new Set<unknown>()
+
+  for (let index = headingIndex + 1; index < allElements.length; index += 1) {
+    const element = allElements[index]
+    const tagName = element.tagName?.toLowerCase()
+
+    if (
+      tagName &&
+      /^h[1-6]$/.test(tagName) &&
+      normalizeText($(element).text()) &&
+      $(element).closest('article').length === 0
+    ) {
+      break
+    }
+
+    const article = (tagName === 'article'
+      ? element
+      : $(element).closest('article').get(0)) as Element | undefined
+    if (!article || article.tagName?.toLowerCase() !== 'article' || seen.has(article)) continue
+
+    seen.add(article)
+    cards.push(article)
+  }
+
+  return cards
 }
 
 function dedupeBySlug(items: AnimeItem[]): AnimeItem[] {
