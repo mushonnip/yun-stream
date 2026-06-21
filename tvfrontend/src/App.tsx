@@ -5,6 +5,8 @@ import { PlayerScreen } from './screens/PlayerScreen'
 import { SearchScreen } from './screens/SearchScreen'
 import type { AnimeDetail, AnimeItem, Episode } from './types/api'
 
+type BackInterceptor = () => boolean
+
 type Screen =
   | { name: 'catalog' }
   | { name: 'search' }
@@ -16,6 +18,7 @@ export default function App() {
   const [catalogFocusId, setCatalogFocusId] = useState<string | null>(null)
   const screenRef = useRef(screen)
   const screenStackRef = useRef<Screen[]>([])
+  const backInterceptorRef = useRef<BackInterceptor | null>(null)
 
   const setCurrentScreen = useCallback((next: Screen) => {
     screenRef.current = next
@@ -26,12 +29,27 @@ export default function App() {
     screenStackRef.current = next
   }, [])
 
+  const registerBackInterceptor = useCallback((interceptor: BackInterceptor) => {
+    backInterceptorRef.current = interceptor
+
+    return () => {
+      if (backInterceptorRef.current === interceptor) {
+        backInterceptorRef.current = null
+      }
+    }
+  }, [])
+
   useEffect(() => {
     window.history.replaceState({ yunStreamScreen: screenRef.current.name }, '')
   }, [])
 
   useEffect(() => {
     const onPopState = () => {
+      if (backInterceptorRef.current?.()) {
+        window.history.pushState({ yunStreamScreen: screenRef.current.name }, '')
+        return
+      }
+
       const previous = screenStackRef.current[screenStackRef.current.length - 1]
       if (!previous) return
 
@@ -75,7 +93,14 @@ export default function App() {
   }
 
   if (screen.name === 'player') {
-    return <PlayerScreen detail={screen.detail} episode={screen.episode} onBack={goBack} />
+    return (
+      <PlayerScreen
+        detail={screen.detail}
+        episode={screen.episode}
+        onBack={goBack}
+        registerBackInterceptor={registerBackInterceptor}
+      />
+    )
   }
 
   return (

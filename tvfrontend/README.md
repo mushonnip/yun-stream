@@ -107,5 +107,8 @@ npm run launch-tv
 - Enter / OK: select
 - Back / Esc: previous screen
 - Yellow key: Search from catalog
-- Player Left/Right: seek 10 seconds
+- Player progress Left/Right: seek 10 seconds
+- Player progress Enter / OK: play or pause
 - Player Play/Pause media keys: playback
+- Player Green key: open/close source selector
+- Player Back: close source selector first, then previous screen

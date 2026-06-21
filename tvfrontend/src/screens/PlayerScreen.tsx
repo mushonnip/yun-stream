@@ -18,14 +18,16 @@ import type { AnimeDetail, Episode, StreamResponse, StreamSource } from '../type
 
 const HAVE_METADATA_READY_STATE = 1
 const HAVE_FUTURE_DATA_READY_STATE = 3
+const PLAYER_PROGRESS_FOCUS_ID = 'player-progress'
 
 interface PlayerScreenProps {
   detail: AnimeDetail
   episode: Episode
   onBack: () => void
+  registerBackInterceptor: (interceptor: () => boolean) => () => void
 }
 
-export function PlayerScreen({ detail, episode, onBack }: PlayerScreenProps) {
+export function PlayerScreen({ detail, episode, onBack, registerBackInterceptor }: PlayerScreenProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const hlsRef = useRef<Hls | null>(null)
   const bufferTimeoutRef = useRef<number | null>(null)
@@ -43,7 +45,7 @@ export function PlayerScreen({ detail, episode, onBack }: PlayerScreenProps) {
   const [playerLoading, setPlayerLoading] = useState(false)
   const [playing, setPlaying] = useState(false)
   const [time, setTime] = useState({ current: 0, duration: 0 })
-  const { focusedId, setFocusedId, moveFocus, activateFocused } = useFocus('player-toggle')
+  const { focusedId, setFocusedId, moveFocus, activateFocused } = useFocus(PLAYER_PROGRESS_FOCUS_ID)
   const stream = useApi(() => api.stream(episode.id), [episode.id])
 
   const playableSources = useMemo(() => getPlayableSources(stream.data), [stream.data])
@@ -55,6 +57,8 @@ export function PlayerScreen({ detail, episode, onBack }: PlayerScreenProps) {
   )
   const activeQualityLabel = formatActiveQualityLabel(activeSource, qualitySelection, qualityLevels)
   const showQualityPicker = activeSource?.type === 'hls' && qualityLevels.length > 1
+  const sourceButtonFocused = focusedId === 'player-source-menu'
+  const playbackStatusLabel = isEmbedSource ? 'Embed' : playing ? 'Diputar' : 'Pause'
 
   const clearHideTimer = () => {
     if (hideTimer.current) window.clearTimeout(hideTimer.current)
@@ -233,33 +237,47 @@ export function PlayerScreen({ detail, episode, onBack }: PlayerScreenProps) {
     clearHideTimer()
   }
 
+  const moveToControlsButton = () => {
+    setFocusedId('player-source-menu')
+  }
+
+  const moveHorizontally = (direction: 'LEFT' | 'RIGHT') => {
+    if (sourcePickerOpen) {
+      showControls()
+      moveFocus(direction)
+      return
+    }
+
+    if (focusedId === PLAYER_PROGRESS_FOCUS_ID) {
+      seekBy(direction === 'LEFT' ? -10 : 10)
+      return
+    }
+
+    showControls()
+    moveFocus(direction)
+  }
+
   useRemote({
     UP: () => {
       showControls()
+      if (!sourcePickerOpen && sourceButtonFocused) {
+        setFocusedId(PLAYER_PROGRESS_FOCUS_ID)
+        return
+      }
+
       moveFocus('UP')
     },
     DOWN: () => {
       showControls()
+      if (!sourcePickerOpen && focusedId === PLAYER_PROGRESS_FOCUS_ID) {
+        moveToControlsButton()
+        return
+      }
+
       moveFocus('DOWN')
     },
-    LEFT: () => {
-      if (sourcePickerOpen) {
-        showControls()
-        moveFocus('LEFT')
-        return
-      }
-
-      seekBy(-10)
-    },
-    RIGHT: () => {
-      if (sourcePickerOpen) {
-        showControls()
-        moveFocus('RIGHT')
-        return
-      }
-
-      seekBy(10)
-    },
+    LEFT: () => moveHorizontally('LEFT'),
+    RIGHT: () => moveHorizontally('RIGHT'),
     ENTER: () => {
       showControls()
       if (controlsVisible || sourcePickerOpen) activateFocused()
@@ -435,6 +453,15 @@ export function PlayerScreen({ detail, episode, onBack }: PlayerScreenProps) {
     clearHideTimer()
   }, [sourcePickerOpen])
 
+  useEffect(() => {
+    if (!sourcePickerOpen) return
+
+    return registerBackInterceptor(() => {
+      closeSourcePicker()
+      return true
+    })
+  }, [registerBackInterceptor, sourcePickerOpen])
+
   const progress = time.duration > 0 ? (time.current / time.duration) * 100 : 0
   const sourceSummary = activeSource
     ? [formatSourceSummary(activeSource), activeSource.type === 'embed' ? null : activeQualityLabel]
@@ -520,7 +547,7 @@ export function PlayerScreen({ detail, episode, onBack }: PlayerScreenProps) {
       ) : null}
 
       {sourcePickerOpen && playableSources.length ? (
-        <div className="absolute inset-0 bg-black/50 px-12 py-10">
+        <div className="absolute inset-0 z-40 bg-black/50 px-12 py-10">
           <div className="absolute bottom-44 right-12 w-[calc(100vw-6rem)] max-w-[920px] rounded-md border border-white/15 bg-[#11111c]/95 p-6 shadow-2xl">
             <div className="grid gap-6 md:grid-cols-[1.25fr_0.9fr]">
               <section>
@@ -590,7 +617,7 @@ export function PlayerScreen({ detail, episode, onBack }: PlayerScreenProps) {
       ) : null}
 
       <div
-        className={`absolute inset-x-0 bottom-0 bg-gradient-to-t from-black via-black/80 to-transparent px-12 pb-10 pt-28 transition-opacity duration-200 ${
+        className={`absolute inset-x-0 bottom-0 z-30 bg-gradient-to-t from-black via-black/80 to-transparent px-12 pb-10 pt-28 transition-opacity duration-200 ${
           controlsVisible ? 'opacity-100' : 'pointer-events-none opacity-0'
         }`}
       >
@@ -598,24 +625,20 @@ export function PlayerScreen({ detail, episode, onBack }: PlayerScreenProps) {
         <h1 className="mb-8 max-w-[1500px] truncate text-4xl font-black">
           Episode {episode.number} - {episode.title}
         </h1>
-        <div className="mb-6 h-4 overflow-hidden rounded-full bg-white/20">
-          <div className="h-full rounded-full bg-purple-500" style={{ width: `${progress}%` }} />
-        </div>
-        <div className="flex items-end justify-between gap-8">
-          <div className="grid grid-cols-[auto_auto] items-center gap-x-5 gap-y-3">
-            <FocusableItem
-              focusId="player-toggle"
-              focusedId={focusedId}
-              onFocus={setFocusedId}
-              onEnter={togglePlay}
-              disabled={isEmbedSource}
-              className="min-w-[180px] rounded bg-white px-7 py-4 text-2xl font-black text-black outline-none transition-transform"
-            >
-              {isEmbedSource ? 'Embed' : playing ? 'Pause' : 'Play'}
-            </FocusableItem>
-            <p className="row-span-2 text-2xl font-bold text-gray-200">
-              {formatTime(time.current)} / {formatTime(time.duration)}
-            </p>
+        <FocusableItem
+          focusId={PLAYER_PROGRESS_FOCUS_ID}
+          focusedId={focusedId}
+          onFocus={setFocusedId}
+          onEnter={togglePlay}
+          ariaLabel="Video progress"
+          className="mb-6 block w-full rounded-full bg-transparent p-0 outline-none transition-transform"
+        >
+          <span className="block h-4 overflow-hidden rounded-full bg-white/20">
+            <span className="block h-full rounded-full bg-purple-500" style={{ width: `${progress}%` }} />
+          </span>
+        </FocusableItem>
+        <div className="flex items-center justify-between gap-8">
+          <div className="flex min-w-0 items-center gap-5">
             <FocusableItem
               focusId="player-source-menu"
               focusedId={focusedId}
@@ -626,8 +649,18 @@ export function PlayerScreen({ detail, episode, onBack }: PlayerScreenProps) {
             >
               Source
             </FocusableItem>
+            <div className="flex min-w-[150px] items-center gap-3 rounded bg-white/10 px-5 py-4 text-2xl font-black text-white">
+              <span
+                className={`h-3 w-3 rounded-full ${!isEmbedSource && playing ? 'bg-cyan' : 'bg-white/45'}`}
+                aria-hidden="true"
+              />
+              <span>{playbackStatusLabel}</span>
+            </div>
+            <p className="shrink-0 text-2xl font-bold text-gray-200">
+              {formatTime(time.current)} / {formatTime(time.duration)}
+            </p>
           </div>
-          <p className="max-w-[48%] truncate text-right text-xl font-bold text-gray-300">{sourceSummary}</p>
+          <p className="min-w-0 max-w-[48%] truncate text-right text-xl font-bold text-gray-300">{sourceSummary}</p>
         </div>
       </div>
     </main>
