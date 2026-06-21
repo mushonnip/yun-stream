@@ -1,4 +1,6 @@
-import Hls from 'hls.js'
+import Hls, { type HlsConfig } from 'hls.js'
+
+export const PLAYER_BUFFER_TIMEOUT_MS = 5000
 
 export interface HlsQualityLevel {
   index: number
@@ -11,6 +13,7 @@ export interface HlsQualityLevel {
 interface PlayerOptions {
   onError?: (message: string) => void
   onQualityLevels?: (levels: HlsQualityLevel[]) => void
+  startPosition?: number
 }
 
 export function initPlayer(
@@ -19,7 +22,20 @@ export function initPlayer(
   options: PlayerOptions = {},
 ): Hls | null {
   if (isHlsUrl(streamUrl) && Hls.isSupported()) {
-    const hls = new Hls({ enableWorker: false })
+    const hls = new Hls({
+      enableWorker: false,
+      startPosition: options.startPosition ?? -1,
+      manifestLoadingTimeOut: PLAYER_BUFFER_TIMEOUT_MS,
+      manifestLoadingMaxRetry: 0,
+      levelLoadingTimeOut: PLAYER_BUFFER_TIMEOUT_MS,
+      levelLoadingMaxRetry: 0,
+      fragLoadingTimeOut: PLAYER_BUFFER_TIMEOUT_MS,
+      fragLoadingMaxRetry: 0,
+      manifestLoadPolicy: createFiveSecondLoadPolicy(),
+      playlistLoadPolicy: createFiveSecondLoadPolicy(),
+      fragLoadPolicy: createFiveSecondLoadPolicy(),
+      keyLoadPolicy: createFiveSecondLoadPolicy(),
+    })
 
     if (options.onError) {
       hls.on(Hls.Events.ERROR, (_, data) => {
@@ -46,6 +62,25 @@ export function initPlayer(
   videoEl.src = streamUrl
   videoEl.addEventListener('error', () => options.onError?.('Video failed to load'), { once: true })
   return null
+}
+
+function createFiveSecondLoadPolicy(): HlsConfig['fragLoadPolicy'] {
+  return {
+    default: {
+      maxTimeToFirstByteMs: PLAYER_BUFFER_TIMEOUT_MS,
+      maxLoadTimeMs: PLAYER_BUFFER_TIMEOUT_MS,
+      timeoutRetry: {
+        maxNumRetry: 0,
+        retryDelayMs: 0,
+        maxRetryDelayMs: 0,
+      },
+      errorRetry: {
+        maxNumRetry: 0,
+        retryDelayMs: 0,
+        maxRetryDelayMs: 0,
+      },
+    },
+  }
 }
 
 export function destroyPlayer(hls: Hls | null, videoEl: HTMLVideoElement) {

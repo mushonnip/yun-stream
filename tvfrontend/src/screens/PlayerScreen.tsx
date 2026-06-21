@@ -11,9 +11,13 @@ import {
   findHighestQualityLevelIndex,
   initPlayer,
   isHlsUrl,
+  PLAYER_BUFFER_TIMEOUT_MS,
   type HlsQualityLevel,
 } from '../lib/player'
 import type { AnimeDetail, Episode, StreamResponse, StreamSource } from '../types/api'
+
+const HAVE_METADATA_READY_STATE = 1
+const HAVE_FUTURE_DATA_READY_STATE = 3
 
 interface PlayerScreenProps {
   detail: AnimeDetail
@@ -24,7 +28,9 @@ interface PlayerScreenProps {
 export function PlayerScreen({ detail, episode, onBack }: PlayerScreenProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const hlsRef = useRef<Hls | null>(null)
+  const bufferTimeoutRef = useRef<number | null>(null)
   const hideTimer = useRef<number | null>(null)
+  const pendingResumePositionRef = useRef<number | null>(null)
   const seekFeedbackTimer = useRef<number | null>(null)
   const seekFeedbackRef = useRef<SeekFeedback | null>(null)
   const [activeSourceIndex, setActiveSourceIndex] = useState(0)
@@ -60,6 +66,84 @@ export function PlayerScreen({ detail, episode, onBack }: PlayerScreenProps) {
 
     if (!sourcePickerOpen) {
       hideTimer.current = window.setTimeout(() => setControlsVisible(false), 3000)
+    }
+  }
+
+  function clearBufferTimeout() {
+    if (bufferTimeoutRef.current) window.clearTimeout(bufferTimeoutRef.current)
+    bufferTimeoutRef.current = null
+  }
+
+  function getCurrentPlaybackPosition() {
+    const videoPosition = videoRef.current?.currentTime
+    const position = typeof videoPosition === 'number' && Number.isFinite(videoPosition) ? videoPosition : time.current
+    return Number.isFinite(position) && position > 0 ? position : 0
+  }
+
+  function storeResumePosition() {
+    const position = getCurrentPlaybackPosition()
+    pendingResumePositionRef.current = position
+    return position
+  }
+
+  function handlePlayerBufferTimeout() {
+    bufferTimeoutRef.current = null
+
+    const video = videoRef.current
+    if (!video || video.ended) return
+
+    if (video.readyState >= HAVE_FUTURE_DATA_READY_STATE) {
+      setPlayerLoading(false)
+      return
+    }
+
+    const position = storeResumePosition()
+    hlsRef.current?.stopLoad()
+    video.pause()
+    setPlayerLoading(false)
+    setPlayerError(
+      `Buffer timeout setelah ${PLAYER_BUFFER_TIMEOUT_MS / 1000} detik. Retry akan lanjut dari ${formatTime(position)}.`,
+    )
+  }
+
+  function startBufferTimeout() {
+    clearBufferTimeout()
+    bufferTimeoutRef.current = window.setTimeout(handlePlayerBufferTimeout, PLAYER_BUFFER_TIMEOUT_MS)
+  }
+
+  function retryPlayback() {
+    storeResumePosition()
+    clearBufferTimeout()
+    setPlayerError(null)
+    setPlayerLoading(true)
+    setQualityLevels([])
+
+    const video = videoRef.current
+    if (video) {
+      destroyPlayer(hlsRef.current, video)
+      hlsRef.current = null
+    }
+
+    void stream.retry()
+  }
+
+  function applyPendingResumePosition(video: HTMLVideoElement) {
+    const position = pendingResumePositionRef.current
+    if (position === null) return
+
+    if (!Number.isFinite(position) || position <= 0) {
+      pendingResumePositionRef.current = null
+      return
+    }
+
+    if (video.readyState < HAVE_METADATA_READY_STATE) return
+
+    try {
+      const targetTime = clampPlaybackPosition(position, video.duration)
+      if (Math.abs(video.currentTime - targetTime) > 0.5) video.currentTime = targetTime
+      pendingResumePositionRef.current = null
+    } catch {
+      // Some HLS streams reject seeks until more metadata is available. Try again on the next readiness event.
     }
   }
 
@@ -121,6 +205,8 @@ export function PlayerScreen({ detail, episode, onBack }: PlayerScreenProps) {
   const selectSource = (index: number) => {
     if (index === activeSourceIndex) return
 
+    pendingResumePositionRef.current = null
+    clearBufferTimeout()
     setPlayerError(null)
     setQualityLevels([])
     setQualitySelection('highest')
@@ -207,6 +293,8 @@ export function PlayerScreen({ detail, episode, onBack }: PlayerScreenProps) {
     setQualityLevels([])
     setQualitySelection('highest')
     setSourcePickerOpen(false)
+    pendingResumePositionRef.current = null
+    clearBufferTimeout()
   }, [episode.id])
 
   useEffect(() => {
@@ -219,14 +307,23 @@ export function PlayerScreen({ detail, episode, onBack }: PlayerScreenProps) {
     if (!video || !activeSource) return
 
     let disposed = false
+    const applyResume = () => {
+      if (!disposed) applyPendingResumePosition(video)
+    }
 
     setPlayerError(null)
     setPlayerLoading(true)
+    startBufferTimeout()
     setQualityLevels([])
     setQualitySelection('highest')
+    video.addEventListener('loadedmetadata', applyResume)
+    video.addEventListener('durationchange', applyResume)
+    video.addEventListener('canplay', applyResume)
     hlsRef.current = initPlayer(video, activeSource.streamUrl, {
+      startPosition: pendingResumePositionRef.current ?? undefined,
       onError: (message) => {
         if (!disposed) {
+          clearBufferTimeout()
           setPlayerLoading(false)
           setPlayerError(message)
         }
@@ -241,12 +338,17 @@ export function PlayerScreen({ detail, episode, onBack }: PlayerScreenProps) {
         })
       },
     })
+    applyResume()
     void video.play().catch(() => {
       setControlsVisible(true)
     })
 
     return () => {
       disposed = true
+      clearBufferTimeout()
+      video.removeEventListener('loadedmetadata', applyResume)
+      video.removeEventListener('durationchange', applyResume)
+      video.removeEventListener('canplay', applyResume)
       setPlayerLoading(false)
       if (video) destroyPlayer(hlsRef.current, video)
       hlsRef.current = null
@@ -259,8 +361,14 @@ export function PlayerScreen({ detail, episode, onBack }: PlayerScreenProps) {
 
     const updateTime = () => setTime({ current: video.currentTime, duration: video.duration || 0 })
     const updatePlaying = () => setPlaying(!video.paused)
-    const showPlayerLoading = () => setPlayerLoading(true)
-    const hidePlayerLoading = () => setPlayerLoading(false)
+    const showPlayerLoading = () => {
+      setPlayerLoading(true)
+      startBufferTimeout()
+    }
+    const hidePlayerLoading = () => {
+      clearBufferTimeout()
+      setPlayerLoading(false)
+    }
 
     video.addEventListener('timeupdate', updateTime)
     video.addEventListener('durationchange', updateTime)
@@ -290,6 +398,7 @@ export function PlayerScreen({ detail, episode, onBack }: PlayerScreenProps) {
       video.removeEventListener('playing', hidePlayerLoading)
       video.removeEventListener('seeked', hidePlayerLoading)
       video.removeEventListener('error', hidePlayerLoading)
+      clearBufferTimeout()
     }
   }, [])
 
@@ -297,6 +406,7 @@ export function PlayerScreen({ detail, episode, onBack }: PlayerScreenProps) {
     showControls()
     return () => {
       if (hideTimer.current) window.clearTimeout(hideTimer.current)
+      clearBufferTimeout()
       if (seekFeedbackTimer.current) window.clearTimeout(seekFeedbackTimer.current)
     }
   }, [])
@@ -338,7 +448,7 @@ export function PlayerScreen({ detail, episode, onBack }: PlayerScreenProps) {
                 focusId="player-retry"
                 focusedId={focusedId}
                 onFocus={setFocusedId}
-                onEnter={() => void stream.retry()}
+                onEnter={retryPlayback}
                 className="rounded bg-white px-6 py-3 text-xl font-black text-black outline-none transition-transform"
               >
                 Retry
@@ -637,4 +747,11 @@ function formatTime(value: number) {
   }
 
   return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
+}
+
+function clampPlaybackPosition(position: number, duration: number) {
+  if (!Number.isFinite(position) || position <= 0) return 0
+  if (!Number.isFinite(duration) || duration <= 0) return position
+
+  return Math.min(position, Math.max(0, duration - 0.5))
 }
