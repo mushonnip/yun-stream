@@ -48,6 +48,7 @@ export function PlayerScreen({ detail, episode, onBack }: PlayerScreenProps) {
 
   const playableSources = useMemo(() => getPlayableSources(stream.data), [stream.data])
   const activeSource = playableSources[activeSourceIndex] ?? playableSources[0] ?? null
+  const isEmbedSource = activeSource?.type === 'embed'
   const sortedQualityLevels = useMemo(
     () => [...qualityLevels].sort(compareQualityLevelsDescending),
     [qualityLevels],
@@ -165,6 +166,8 @@ export function PlayerScreen({ detail, episode, onBack }: PlayerScreenProps) {
   }
 
   const togglePlay = () => {
+    if (isEmbedSource) return
+
     const video = videoRef.current
     if (!video) return
     showControls()
@@ -177,6 +180,8 @@ export function PlayerScreen({ detail, episode, onBack }: PlayerScreenProps) {
   }
 
   const seekBy = (seconds: number) => {
+    if (isEmbedSource) return
+
     const video = videoRef.current
     if (!video) return
     showControls()
@@ -260,10 +265,12 @@ export function PlayerScreen({ detail, episode, onBack }: PlayerScreenProps) {
       if (controlsVisible || sourcePickerOpen) activateFocused()
     },
     PLAY: () => {
+      if (isEmbedSource) return
       showControls()
       void videoRef.current?.play()
     },
     PAUSE: () => {
+      if (isEmbedSource) return
       showControls()
       videoRef.current?.pause()
     },
@@ -305,6 +312,16 @@ export function PlayerScreen({ detail, episode, onBack }: PlayerScreenProps) {
   useEffect(() => {
     const video = videoRef.current
     if (!video || !activeSource) return
+
+    if (activeSource.type === 'embed') {
+      setPlayerError(null)
+      setPlayerLoading(false)
+      setQualityLevels([])
+      setQualitySelection('highest')
+      setPlaying(false)
+      setTime({ current: 0, duration: 0 })
+      return
+    }
 
     let disposed = false
     const applyResume = () => {
@@ -419,10 +436,30 @@ export function PlayerScreen({ detail, episode, onBack }: PlayerScreenProps) {
   }, [sourcePickerOpen])
 
   const progress = time.duration > 0 ? (time.current / time.duration) * 100 : 0
+  const sourceSummary = activeSource
+    ? [formatSourceSummary(activeSource), activeSource.type === 'embed' ? null : activeQualityLabel]
+        .filter(Boolean)
+        .join(' - ')
+    : 'Direct source'
 
   return (
     <main className="relative h-screen w-screen overflow-hidden bg-black text-white">
-      <video ref={videoRef} className="h-full w-full bg-black object-contain" playsInline />
+      <video
+        ref={videoRef}
+        className={`h-full w-full bg-black object-contain ${isEmbedSource ? 'hidden' : ''}`}
+        playsInline
+      />
+
+      {isEmbedSource ? (
+        <iframe
+          key={activeSource.streamUrl}
+          src={formatEmbedSourceUrl(activeSource.streamUrl)}
+          title={activeSource.label}
+          className="absolute inset-0 h-full w-full border-0 bg-black"
+          allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
+          allowFullScreen
+        />
+      ) : null}
 
       {stream.loading ? (
         <div className="absolute inset-0 bg-black">
@@ -430,7 +467,7 @@ export function PlayerScreen({ detail, episode, onBack }: PlayerScreenProps) {
         </div>
       ) : null}
 
-      {playerLoading && !stream.loading && !playerError ? (
+      {playerLoading && !stream.loading && !playerError && !isEmbedSource ? (
         <div className="pointer-events-none absolute bottom-8 right-8 z-20 flex h-16 w-16 items-center justify-center rounded-full bg-black/70 shadow-2xl ring-1 ring-white/15">
           <div className="h-9 w-9 animate-spin rounded-full border-4 border-white/25 border-t-purple-500" />
         </div>
@@ -441,7 +478,7 @@ export function PlayerScreen({ detail, episode, onBack }: PlayerScreenProps) {
           <div className="max-w-3xl rounded-md border border-red-400/60 bg-red-950/60 p-8">
             <h1 className="text-4xl font-black">Stream gagal</h1>
             <p className="mt-4 text-2xl text-red-100">
-              {stream.error ?? playerError ?? 'Tidak ada source HLS atau MP4.'}
+              {stream.error ?? playerError ?? 'Tidak ada source stream.'}
             </p>
             <div className="mt-8 flex gap-4">
               <FocusableItem
@@ -571,9 +608,10 @@ export function PlayerScreen({ detail, episode, onBack }: PlayerScreenProps) {
               focusedId={focusedId}
               onFocus={setFocusedId}
               onEnter={togglePlay}
+              disabled={isEmbedSource}
               className="min-w-[180px] rounded bg-white px-7 py-4 text-2xl font-black text-black outline-none transition-transform"
             >
-              {playing ? 'Pause' : 'Play'}
+              {isEmbedSource ? 'Embed' : playing ? 'Pause' : 'Play'}
             </FocusableItem>
             <p className="row-span-2 text-2xl font-bold text-gray-200">
               {formatTime(time.current)} / {formatTime(time.duration)}
@@ -589,9 +627,7 @@ export function PlayerScreen({ detail, episode, onBack }: PlayerScreenProps) {
               Source
             </FocusableItem>
           </div>
-          <p className="max-w-[48%] truncate text-right text-xl font-bold text-gray-300">
-            {activeSource ? `${formatSourceSummary(activeSource)} - ${activeQualityLabel}` : 'Direct source'}
-          </p>
+          <p className="max-w-[48%] truncate text-right text-xl font-bold text-gray-300">{sourceSummary}</p>
         </div>
       </div>
     </main>
@@ -603,7 +639,7 @@ interface SeekFeedback {
   targetTime: number
 }
 
-type PlayableType = 'hls' | 'mp4'
+type PlayableType = 'hls' | 'mp4' | 'embed'
 type QualitySelection = 'highest' | 'auto' | number
 
 interface PlayableSource {
@@ -617,30 +653,32 @@ function getPlayableSources(data: StreamResponse | null): PlayableSource[] {
   if (!data) return []
 
   const sources: PlayableSource[] = []
-  const seenUrls = new Set<string>()
-
-  addPlayableSource(sources, seenUrls, {
-    streamUrl: data.streamUrl,
-    type: getPlayableType(data.type, data.streamUrl, true),
-    name: 'Utama',
-    quality: data.type.toUpperCase(),
-  })
+  const seenSources = new Set<string>()
 
   data.sources?.forEach((source) => {
-    addPlayableSource(sources, seenUrls, {
+    addPlayableSource(sources, seenSources, {
       streamUrl: source.streamUrl,
-      type: getPlayableType(source.type, source.streamUrl, false),
+      type: getPlayableType(source.type, source.streamUrl),
       name: source.name,
       quality: source.quality,
     })
   })
+
+  if (!sources.some((source) => source.streamUrl === data.streamUrl)) {
+    addPlayableSource(sources, seenSources, {
+      streamUrl: data.streamUrl,
+      type: getPlayableType(data.type, data.streamUrl),
+      name: 'Utama',
+      quality: data.type.toUpperCase(),
+    })
+  }
 
   return sources
 }
 
 function addPlayableSource(
   sources: PlayableSource[],
-  seenUrls: Set<string>,
+  seenSources: Set<string>,
   source: {
     streamUrl?: string
     type: PlayableType | null
@@ -649,10 +687,13 @@ function addPlayableSource(
   },
 ) {
   const streamUrl = source.streamUrl?.trim()
-  if (!streamUrl || !source.type || seenUrls.has(streamUrl)) return
+  if (!streamUrl || !source.type) return
 
-  seenUrls.add(streamUrl)
-  const label = source.name?.trim() || `Source ${sources.length + 1}`
+  const label = normalizeSourceLabel(source.name) || `Source ${sources.length + 1}`
+  const sourceKey = `${source.type}:${streamUrl}`
+  if (seenSources.has(sourceKey)) return
+
+  seenSources.add(sourceKey)
   const detailLabel = [source.quality?.trim(), source.type.toUpperCase()].filter(Boolean).join(' - ')
 
   sources.push({
@@ -666,10 +707,8 @@ function addPlayableSource(
 function getPlayableType(
   type: StreamResponse['type'] | StreamSource['type'],
   streamUrl: string,
-  allowUrlProbe: boolean,
 ): PlayableType | null {
-  if (type === 'hls' || type === 'mp4') return type
-  if (!allowUrlProbe) return null
+  if (type === 'hls' || type === 'mp4' || type === 'embed') return type
   if (isHlsUrl(streamUrl)) return 'hls'
   if (/\.mp4(?:[?#]|$)/i.test(streamUrl)) return 'mp4'
   return null
@@ -695,6 +734,7 @@ function formatActiveQualityLabel(
 ): string {
   if (!activeSource) return 'Unknown'
   if (activeSource.type === 'mp4') return 'MP4'
+  if (activeSource.type === 'embed') return 'Embed'
   if (selection === 'auto') return 'Auto'
 
   const selectedLevel =
@@ -708,6 +748,28 @@ function formatActiveQualityLabel(
 
 function formatSourceSummary(source: PlayableSource): string {
   return [source.label, source.detailLabel].filter(Boolean).join(' - ')
+}
+
+function normalizeSourceLabel(value: string | undefined): string {
+  const label = value?.trim() ?? ''
+  if (/^ok(?:ru|\.ru)$/i.test(label)) return 'OK.ru'
+  return label
+}
+
+function formatEmbedSourceUrl(value: string): string {
+  try {
+    const url = new URL(value)
+    if (/ok\.ru|odnoklassniki/i.test(url.hostname)) {
+      url.hostname = 'ok.ru'
+      url.protocol = 'https:'
+      url.pathname = url.pathname.replace(/^\/video\//i, '/videoembed/')
+      url.searchParams.set('autoplay', '1')
+    }
+
+    return url.toString()
+  } catch {
+    return value
+  }
 }
 
 function isQualitySelected(

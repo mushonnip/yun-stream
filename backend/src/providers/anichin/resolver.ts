@@ -16,6 +16,22 @@ type PlayableSource = StreamSource & {
   type: 'hls' | 'mp4'
 }
 
+type OkruVideo = {
+  name?: string
+  url?: string
+}
+
+type OkruMetadata = {
+  hlsManifestUrl?: string
+  videos?: OkruVideo[]
+}
+
+type OkruDataOptions = {
+  flashvars?: {
+    metadata?: string
+  }
+}
+
 export async function resolveAnichinStream(
   config: ProviderConfig,
   episodeId: string,
@@ -23,13 +39,13 @@ export async function resolveAnichinStream(
   const episodeUrl = buildEpisodeUrl(config.baseUrl, episodeId)
   const page = await fetchHtml(episodeUrl)
   const sources = await resolveSources(page, episodeUrl)
-  const direct = sources.find(isPlayableSource)
+  const primary = sources.find(isPlayableSource) ?? sources[0]
 
-  if (direct) {
+  if (primary) {
     return {
       episodeId,
-      streamUrl: direct.streamUrl,
-      type: direct.type,
+      streamUrl: primary.streamUrl,
+      type: primary.type,
       sources,
       provider: config.id,
     }
@@ -77,12 +93,12 @@ async function resolveIframeSource(
   pageUrl: string,
 ): Promise<StreamSource[]> {
   const direct = await extractKnownHost(source)
-  if (direct.length > 0) return direct
+  if (direct.length > 0) return [...direct, source]
 
   try {
     const iframePage = await fetchHtml(source.streamUrl, { Referer: pageUrl })
     const candidate = findStreamCandidate(iframePage, source.streamUrl)
-    if (candidate) return [toStreamSource(candidate, source.name)]
+    if (candidate) return [toStreamSource(candidate, source.name), source]
   } catch {
     // Keep embed sources available to clients that can open web players.
   }
@@ -131,6 +147,10 @@ async function extractKnownHost(source: StreamSource): Promise<StreamSource[]> {
     if (dailymotion) return [dailymotion]
   }
 
+  if (/ok\.ru|odnoklassniki/.test(host)) {
+    return await extractOkru(source)
+  }
+
   return []
 }
 
@@ -159,6 +179,146 @@ async function extractDailymotion(source: StreamSource): Promise<StreamSource | 
   } catch {
     return null
   }
+}
+
+async function extractOkru(source: StreamSource): Promise<StreamSource[]> {
+  const embedUrl = toOkruEmbedUrl(source.streamUrl)
+  const headers = createOkruHeaders(embedUrl)
+
+  try {
+    const page = await fetchHtml(embedUrl, headers)
+    const metadata = parseOkruMetadata(page)
+    if (!metadata) return []
+
+    const sources: StreamSource[] = []
+    const baseName = 'OK.ru'
+    const hlsUrl = cleanOkruUrl(metadata.hlsManifestUrl)
+
+    if (hlsUrl) {
+      sources.push({
+        name: `${baseName} HLS`,
+        streamUrl: hlsUrl,
+        type: 'hls',
+        quality: 'auto',
+        headers,
+      })
+    }
+
+    for (const video of metadata.videos ?? []) {
+      const videoUrl = cleanOkruUrl(video.url)
+      if (!videoUrl) continue
+
+      const quality = formatOkruQuality(video.name)
+      sources.push({
+        name: quality ? `${baseName} ${quality}` : baseName,
+        streamUrl: videoUrl,
+        type: isHlsUrl(videoUrl) ? 'hls' : 'mp4',
+        quality,
+        headers,
+      })
+    }
+
+    return dedupeSources(sources)
+  } catch {
+    return []
+  }
+}
+
+function parseOkruMetadata($: CheerioAPI): OkruMetadata | null {
+  const optionsText = $('[data-module="OKVideo"][data-options]').attr('data-options')
+  const options = parseJson<OkruDataOptions>(optionsText)
+  const metadata = parseJson<OkruMetadata>(options?.flashvars?.metadata)
+
+  if (metadata?.hlsManifestUrl || metadata?.videos?.length) return metadata
+
+  return parseOkruMetadataFromHtml($.html())
+}
+
+function parseOkruMetadataFromHtml(html: string): OkruMetadata | null {
+  const normalized = html
+    .replaceAll('&quot;', '"')
+    .replaceAll('\\&quot;', '"')
+    .replaceAll('\\\\', '\\')
+    .replace(/\\u([0-9a-f]{4})/gi, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)))
+
+  const hlsManifestUrl = normalized.match(/"hlsManifestUrl"\s*:\s*"([^"]+)"/i)?.[1]
+  const videosText = normalized.match(/"videos"\s*:\s*(\[[^\]]*])/i)?.[1]
+
+  return {
+    hlsManifestUrl,
+    videos: parseJson<OkruVideo[]>(videosText) ?? [],
+  }
+}
+
+function parseJson<T>(value: string | undefined): T | null {
+  if (!value) return null
+
+  try {
+    return JSON.parse(value) as T
+  } catch {
+    return null
+  }
+}
+
+function toOkruEmbedUrl(value: string): string {
+  try {
+    const parsed = new URL(value)
+    parsed.protocol = 'https:'
+    parsed.hostname = 'ok.ru'
+    parsed.pathname = parsed.pathname.replace(/^\/video\//i, '/videoembed/')
+    return parsed.toString()
+  } catch {
+    return value.replace('/video/', '/videoembed/')
+  }
+}
+
+function createOkruHeaders(originUrl: string): Record<string, string> {
+  const origin = getOrigin(originUrl) ?? 'https://ok.ru'
+
+  return {
+    Accept: '*/*',
+    Connection: 'keep-alive',
+    Origin: origin,
+    Referer: `${origin}/`,
+    'Sec-Fetch-Dest': 'empty',
+    'Sec-Fetch-Mode': 'cors',
+    'Sec-Fetch-Site': 'cross-site',
+    'User-Agent':
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36',
+  }
+}
+
+function getOrigin(value: string): string | null {
+  try {
+    return new URL(value).origin
+  } catch {
+    return null
+  }
+}
+
+function cleanOkruUrl(value: string | undefined): string {
+  const cleaned = cleanCandidate(value ?? '').replaceAll('\\u0026', '&')
+  if (!cleaned) return ''
+  if (cleaned.startsWith('//')) return `https:${cleaned}`
+  return cleaned
+}
+
+function formatOkruQuality(value: string | undefined): string | undefined {
+  if (!value) return undefined
+
+  const normalized = value.trim().toLowerCase()
+  const qualityMap: Record<string, string> = {
+    mobile: '144p',
+    lowest: '240p',
+    low: '360p',
+    sd: '480p',
+    hd: '720p',
+    full: '1080p',
+    quad: '1440p',
+    ultra: '4K',
+  }
+
+  return qualityMap[normalized] ?? value.toUpperCase()
 }
 
 async function resolveFromIframes(
@@ -259,6 +419,10 @@ function isStreamUrl(value: string): boolean {
   return /\.(m3u8|mp4)(?:[?#]|$)/i.test(cleanCandidate(value))
 }
 
+function isHlsUrl(value: string): boolean {
+  return /\.m3u8(?:[?#]|$)/i.test(cleanCandidate(value))
+}
+
 function cleanCandidate(value: string): string {
   return value
     .replaceAll('\\/', '/')
@@ -299,7 +463,7 @@ function hostLabel(value: string): string | null {
   const host = safeHost(value)
   if (!host) return null
   if (host.includes('dailymotion')) return 'Dailymotion'
-  if (host.includes('ok.ru')) return 'Okru'
+  if (host.includes('ok.ru')) return 'OK.ru'
   if (host.includes('rumble')) return 'Rumble'
   if (host.includes('rpmvid')) return 'RPM Share'
   if (host.includes('turbovidhls')) return 'New Player'

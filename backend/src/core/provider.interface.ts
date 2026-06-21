@@ -31,7 +31,7 @@ export interface AnimeDetail {
 export interface StreamResult {
   episodeId: string
   streamUrl: string
-  type: 'hls' | 'mp4'
+  type: 'hls' | 'mp4' | 'embed'
   subtitleUrl?: string
   sources?: StreamSource[]
   provider: string

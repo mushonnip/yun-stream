@@ -1,6 +1,6 @@
 import Hls, { type HlsConfig } from 'hls.js'
 
-export const PLAYER_BUFFER_TIMEOUT_MS = 5000
+export const PLAYER_BUFFER_TIMEOUT_MS = 15000
 
 export interface HlsQualityLevel {
   index: number
