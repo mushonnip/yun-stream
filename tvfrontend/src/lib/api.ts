@@ -4,13 +4,15 @@ import type {
   GenresResult,
   SearchResult,
   StreamResponse,
+  TrackerPatchRequest,
+  TrackerStateResponse,
 } from '../types/api'
 
 const API_BASE_URL = (import.meta.env.VITE_API_URL ?? 'http://192.168.1.100:3000').replace(/\/$/, '')
 const PROVIDER_ID = import.meta.env.VITE_PROVIDER_ID ?? 'anichin'
 
-async function request<T>(path: string): Promise<T> {
-  const response = await fetch(`${API_BASE_URL}/${PROVIDER_ID}${path}`)
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(`${API_BASE_URL}/${PROVIDER_ID}${path}`, init)
 
   if (!response.ok) {
     let detail = response.statusText
@@ -51,6 +53,20 @@ export const api = {
 
   stream(episodeId: string) {
     return request<StreamResponse>(`/stream/${encodeURIComponent(episodeId)}`)
+  },
+
+  tracker(slug: string) {
+    return request<TrackerStateResponse>(`/tracker/${encodeURIComponent(slug)}`)
+  },
+
+  updateTracker(slug: string, patch: TrackerPatchRequest) {
+    return request<TrackerStateResponse>(`/tracker/${encodeURIComponent(slug)}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(patch),
+    })
   },
 }
 

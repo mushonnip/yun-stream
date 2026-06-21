@@ -24,6 +24,7 @@ export interface AnimeDetail {
   genres: string[]
   status: AnimeStatus
   episodes: Episode[]
+  totalEpisodes?: number
   provider?: string
 }
 
@@ -59,4 +60,28 @@ export interface SearchResult {
 
 export interface GenresResult {
   genres: string[]
+}
+
+export interface TrackerRecord {
+  title: string
+  seriesUrl: string
+  isFavorite: boolean
+  completedEpisodes: string[]
+  totalEpisodes: number | null
+  lastUpdated: number | null
+}
+
+export interface TrackerStateResponse {
+  enabled: boolean
+  record: TrackerRecord | null
+  error?: string
+  message?: string
+}
+
+export interface TrackerPatchRequest {
+  title?: string
+  totalEpisodes?: number
+  isFavorite?: boolean
+  episodeUrl?: string
+  completed?: boolean
 }

@@ -35,9 +35,14 @@ GET /:provider/anime/:slug
 GET /:provider/search?q=soul+land&genre=action
 GET /:provider/stream/:episodeId
 GET /:provider/genres
+GET /:provider/tracker/:slug
+PATCH /:provider/tracker/:slug
 ```
 
 The default provider id is `anichin`.
+
+Tracker routes are only enabled for `anichin`. They proxy the AniChin Tracker
+Worker so the TV frontend does not need to include the tracker token.
 
 ## Curl Tests
 
@@ -100,6 +105,8 @@ Results are printed as formatted JSON.
 PORT=3000
 ANICHIN_BASE_URL=https://anichin.moe
 # ANICHIN_ENABLED=true
+TRACKER_API_BASE_URL=https://donghua.mushonnip.id
+TRACKER_API_AUTH=your-tracker-token
 ```
 
 ## Add A New Provider

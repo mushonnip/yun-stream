@@ -23,16 +23,29 @@ export async function getAnichinDetail(
   const url = new URL(`/${slug.replace(/^\/+|\/+$/g, '')}/`, config.baseUrl).toString()
   const $ = await fetchHtml(url)
   const fullText = normalizeText($('body').text())
+  const series = getSeriesReference($, config.baseUrl)
 
   return {
-    slug,
-    title: getFirstText($, TITLE_SELECTORS) || slug,
+    slug: series.slug || slug,
+    title: series.title || getFirstText($, TITLE_SELECTORS) || slug,
     poster: getPoster($, config.baseUrl),
     synopsis: getFirstText($, SYNOPSIS_SELECTORS),
     genres: getGenres($),
     status: parseStatus(fullText),
     episodes: getEpisodes($, config.baseUrl),
+    totalEpisodes: getTotalEpisodes($),
     provider: config.id,
+  }
+}
+
+function getSeriesReference($: CheerioAPI, baseUrl: string) {
+  const link = $('.det h2 a[href]').first()
+  const href = link.attr('href')
+  const title = normalizeText(link.text())
+
+  return {
+    slug: href ? extractSlug(href, baseUrl) : '',
+    title,
   }
 }
 
@@ -73,6 +86,13 @@ function collectGenres($: CheerioAPI, selectors: string[]): string[] {
   }
 
   return [...genres]
+}
+
+function getTotalEpisodes($: CheerioAPI): number | undefined {
+  const text = normalizeText($('.det span').first().text())
+  const match = text.match(/\s(\d+)\s*\/\s*(\d+)/)
+  const total = match?.[2] ? Number.parseInt(match[2], 10) : Number.NaN
+  return Number.isFinite(total) ? total : undefined
 }
 
 function getEpisodes($: CheerioAPI, baseUrl: string): Episode[] {

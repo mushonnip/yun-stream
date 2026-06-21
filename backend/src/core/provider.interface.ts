@@ -24,6 +24,7 @@ export interface AnimeDetail {
   genres: string[]
   status: AnimeStatus
   episodes: Episode[]
+  totalEpisodes?: number
   provider: string
 }
 

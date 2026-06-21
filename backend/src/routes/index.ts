@@ -6,6 +6,7 @@ import { mountGenresRoutes } from './genres'
 import { mountMetaRoutes } from './meta'
 import { mountSearchRoutes } from './search'
 import { mountStreamRoutes } from './stream'
+import { mountTrackerRoutes } from './tracker'
 
 export function mountRoutes(app: AnyElysia, registry: ProviderRegistry): void {
   // app.onRequest(({ request, path }) => {
@@ -15,6 +16,7 @@ export function mountRoutes(app: AnyElysia, registry: ProviderRegistry): void {
   mountMetaRoutes(app, registry)
   mountCatalogRoutes(app, registry)
   mountDetailRoutes(app, registry)
+  mountTrackerRoutes(app, registry)
   mountSearchRoutes(app, registry)
   mountStreamRoutes(app, registry)
   mountGenresRoutes(app, registry)
