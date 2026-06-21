@@ -34,6 +34,7 @@ export function PlayerScreen({ detail, episode, onBack }: PlayerScreenProps) {
   const [controlsVisible, setControlsVisible] = useState(true)
   const [seekFeedback, setSeekFeedback] = useState<SeekFeedback | null>(null)
   const [playerError, setPlayerError] = useState<string | null>(null)
+  const [playerLoading, setPlayerLoading] = useState(false)
   const [playing, setPlaying] = useState(false)
   const [time, setTime] = useState({ current: 0, duration: 0 })
   const { focusedId, setFocusedId, moveFocus, activateFocused } = useFocus('player-toggle')
@@ -220,11 +221,15 @@ export function PlayerScreen({ detail, episode, onBack }: PlayerScreenProps) {
     let disposed = false
 
     setPlayerError(null)
+    setPlayerLoading(true)
     setQualityLevels([])
     setQualitySelection('highest')
     hlsRef.current = initPlayer(video, activeSource.streamUrl, {
       onError: (message) => {
-        if (!disposed) setPlayerError(message)
+        if (!disposed) {
+          setPlayerLoading(false)
+          setPlayerError(message)
+        }
       },
       onQualityLevels: (levels) => {
         if (disposed) return
@@ -242,6 +247,7 @@ export function PlayerScreen({ detail, episode, onBack }: PlayerScreenProps) {
 
     return () => {
       disposed = true
+      setPlayerLoading(false)
       if (video) destroyPlayer(hlsRef.current, video)
       hlsRef.current = null
     }
@@ -253,17 +259,37 @@ export function PlayerScreen({ detail, episode, onBack }: PlayerScreenProps) {
 
     const updateTime = () => setTime({ current: video.currentTime, duration: video.duration || 0 })
     const updatePlaying = () => setPlaying(!video.paused)
+    const showPlayerLoading = () => setPlayerLoading(true)
+    const hidePlayerLoading = () => setPlayerLoading(false)
 
     video.addEventListener('timeupdate', updateTime)
     video.addEventListener('durationchange', updateTime)
     video.addEventListener('play', updatePlaying)
     video.addEventListener('pause', updatePlaying)
+    video.addEventListener('loadstart', showPlayerLoading)
+    video.addEventListener('waiting', showPlayerLoading)
+    video.addEventListener('stalled', showPlayerLoading)
+    video.addEventListener('seeking', showPlayerLoading)
+    video.addEventListener('loadeddata', hidePlayerLoading)
+    video.addEventListener('canplay', hidePlayerLoading)
+    video.addEventListener('playing', hidePlayerLoading)
+    video.addEventListener('seeked', hidePlayerLoading)
+    video.addEventListener('error', hidePlayerLoading)
 
     return () => {
       video.removeEventListener('timeupdate', updateTime)
       video.removeEventListener('durationchange', updateTime)
       video.removeEventListener('play', updatePlaying)
       video.removeEventListener('pause', updatePlaying)
+      video.removeEventListener('loadstart', showPlayerLoading)
+      video.removeEventListener('waiting', showPlayerLoading)
+      video.removeEventListener('stalled', showPlayerLoading)
+      video.removeEventListener('seeking', showPlayerLoading)
+      video.removeEventListener('loadeddata', hidePlayerLoading)
+      video.removeEventListener('canplay', hidePlayerLoading)
+      video.removeEventListener('playing', hidePlayerLoading)
+      video.removeEventListener('seeked', hidePlayerLoading)
+      video.removeEventListener('error', hidePlayerLoading)
     }
   }, [])
 
@@ -291,6 +317,12 @@ export function PlayerScreen({ detail, episode, onBack }: PlayerScreenProps) {
       {stream.loading ? (
         <div className="absolute inset-0 bg-black">
           <LoadingSpinner label="Memuat stream" />
+        </div>
+      ) : null}
+
+      {playerLoading && !stream.loading && !playerError ? (
+        <div className="pointer-events-none absolute bottom-8 right-8 z-20 flex h-16 w-16 items-center justify-center rounded-full bg-black/70 shadow-2xl ring-1 ring-white/15">
+          <div className="h-9 w-9 animate-spin rounded-full border-4 border-white/25 border-t-purple-500" />
         </div>
       ) : null}
 
